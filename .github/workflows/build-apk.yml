@@ -1,38 +1,33 @@
-name: Build Prosper OneUI Experience Lab
+name: Build Prosper Launcher 4.1
 
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [ main ]
 
 permissions:
   contents: read
 
 jobs:
   build:
-    name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up Java
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
 
-      - name: Create Android project
+      - name: Generate native launcher
+        shell: bash
         run: |
-          mkdir -p app/src/main/java/com/verifiedprosper/oneui9lab
-          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/java/com/verifiedprosper/launcher
 
           cat > settings.gradle.kts <<'EOF'
           pluginManagement {
@@ -49,7 +44,7 @@ jobs:
                   mavenCentral()
               }
           }
-          rootProject.name = "ProsperOneUIExperienceLab"
+          rootProject.name = "ProsperLauncher"
           include(":app")
           EOF
 
@@ -61,7 +56,7 @@ jobs:
           EOF
 
           cat > gradle.properties <<'EOF'
-          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
           android.useAndroidX=true
           kotlin.code.style=official
           EOF
@@ -73,15 +68,15 @@ jobs:
           }
 
           android {
-              namespace = "com.verifiedprosper.oneui9lab"
+              namespace = "com.verifiedprosper.launcher"
               compileSdk = 35
 
               defaultConfig {
-                  applicationId = "com.verifiedprosper.oneui9lab"
+                  applicationId = "com.verifiedprosper.launcher"
                   minSdk = 29
                   targetSdk = 35
-                  versionCode = 1
-                  versionName = "1.0"
+                  versionCode = 41
+                  versionName = "4.1"
               }
 
               compileOptions {
@@ -97,13 +92,28 @@ jobs:
 
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN"/>
+                      <category android:name="android.intent.category.LAUNCHER"/>
+                  </intent>
+              </queries>
+
               <application
-                  android:theme="@android:style/Theme.Material.NoActionBar"
-                  android:label="Prosper OneUI Lab"
-                  android:usesCleartextTraffic="false">
+                  android:allowBackup="false"
+                  android:label="Prosper Launcher 4.1"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+
                   <activity
                       android:name=".MainActivity"
                       android:exported="true">
+
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.HOME"/>
+                          <category android:name="android.intent.category.DEFAULT"/>
+                      </intent-filter>
+
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN"/>
                           <category android:name="android.intent.category.LAUNCHER"/>
@@ -113,247 +123,444 @@ jobs:
           </manifest>
           EOF
 
-          cat > app/src/main/java/com/verifiedprosper/oneui9lab/MainActivity.kt <<'EOF'
-          package com.verifiedprosper.oneui9lab
+          cat > app/src/main/java/com/verifiedprosper/launcher/MainActivity.kt <<'EOF'
+          package com.verifiedprosper.launcher
 
           import android.app.Activity
           import android.os.Bundle
+          import android.content.Intent
+          import android.content.pm.ResolveInfo
           import android.graphics.Color
           import android.graphics.Typeface
           import android.graphics.drawable.GradientDrawable
+          import android.provider.Settings
           import android.view.Gravity
-          import android.view.View
+          import android.view.MotionEvent
           import android.widget.*
+          import android.text.*
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
+          import kotlin.math.abs
 
           class MainActivity : Activity() {
-
-              private val bg = Color.rgb(8, 13, 27)
-              private val panel = Color.rgb(22, 31, 52)
-              private var accent = Color.rgb(93, 164, 255)
+              private val accent = Color.rgb(145, 192, 255)
+              private val glass = Color.argb(185, 43, 58, 85)
               private lateinit var root: LinearLayout
-              private lateinit var content: LinearLayout
+              private lateinit var body: LinearLayout
+              private var drawer = false
+              private var downY = 0f
+              private var grid: GridLayout? = null
+              private var apps: List<ResolveInfo> = emptyList()
+
+              private fun dp(n: Int) =
+                  (n * resources.displayMetrics.density).toInt()
+
+              private fun shape(c: Int) = GradientDrawable().apply {
+                  setColor(c)
+                  cornerRadius = dp(25).toFloat()
+                  setStroke(dp(1), Color.argb(45, 255, 255, 255))
+              }
+
+              private fun txt(
+                  s: String,
+                  z: Float,
+                  c: Int = Color.WHITE,
+                  bold: Boolean = false
+              ) = TextView(this).apply {
+                  text = s
+                  textSize = z
+                  setTextColor(c)
+                  if (bold) setTypeface(typeface, Typeface.BOLD)
+              }
+
+              private fun loadApps() {
+                  val intent = Intent(Intent.ACTION_MAIN)
+                      .addCategory(Intent.CATEGORY_LAUNCHER)
+
+                  apps = packageManager.queryIntentActivities(intent, 0)
+                      .filter { it.activityInfo.packageName != packageName }
+                      .distinctBy { it.activityInfo.packageName }
+                      .sortedBy {
+                          it.loadLabel(packageManager).toString()
+                              .lowercase(Locale.getDefault())
+                      }
+              }
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-                  showHome()
+                  window.statusBarColor = Color.rgb(9, 14, 29)
+                  window.navigationBarColor = Color.rgb(9, 14, 29)
+                  loadApps()
+                  home()
               }
 
-              private fun dp(v: Int) =
-                  (v * resources.displayMetrics.density).toInt()
-
-              private fun rounded(color: Int, radius: Int = 22): GradientDrawable {
-                  return GradientDrawable().apply {
-                      setColor(color)
-                      cornerRadius = dp(radius).toFloat()
-                  }
+              override fun onResume() {
+                  super.onResume()
+                  if (::root.isInitialized) loadApps()
               }
 
-              private fun text(
-                  value: String,
-                  size: Float,
-                  color: Int = Color.WHITE,
-                  bold: Boolean = false
-              ): TextView {
-                  return TextView(this).apply {
-                      text = value
-                      textSize = size
-                      setTextColor(color)
-                      if (bold) setTypeface(null, Typeface.BOLD)
-                  }
-              }
-
-              private fun button(
-                  value: String,
-                  action: () -> Unit
-              ): TextView {
-                  return text(value, 15f, Color.WHITE, true).apply {
-                      gravity = Gravity.CENTER
-                      setPadding(dp(16), dp(14), dp(16), dp(14))
-                      background = rounded(panel, 18)
-                      setOnClickListener { action() }
-                  }
-              }
-
-              private fun card(): LinearLayout {
-                  return LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setPadding(dp(20), dp(18), dp(20), dp(18))
-                      background = rounded(panel)
-                      layoutParams = LinearLayout.LayoutParams(
-                          -1, -2
-                      ).apply {
-                          bottomMargin = dp(14)
-                      }
-                  }
-              }
-
-              private fun addText(
-                  box: LinearLayout,
-                  value: String,
-                  size: Float = 15f,
-                  color: Int = Color.WHITE,
-                  bold: Boolean = false
-              ) {
-                  box.addView(text(value, size, color, bold).apply {
-                      setPadding(0, dp(5), 0, dp(5))
-                  })
-              }
-
-              private fun setup(title: String) {
+              private fun base(title: String) {
                   root = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      setBackgroundColor(bg)
-                      setPadding(dp(20), dp(18), dp(20), dp(10))
+                      setPadding(dp(20), dp(18), dp(20), dp(12))
+                      background = GradientDrawable(
+                          GradientDrawable.Orientation.TL_BR,
+                          intArrayOf(
+                              Color.rgb(8, 17, 37),
+                              Color.rgb(28, 37, 66),
+                              Color.rgb(8, 13, 27)
+                          )
+                      )
                   }
 
-                  root.addView(text("VERIFIED PROSPER  ✦", 12f, accent, true))
-                  root.addView(text(title, 30f, Color.WHITE, true).apply {
-                      setPadding(0, dp(12), 0, dp(18))
-                  })
+                  val top = LinearLayout(this).apply {
+                      gravity = Gravity.CENTER_VERTICAL
+                  }
+
+                  top.addView(
+                      txt("VERIFIED PROSPER", 12f, accent, true),
+                      LinearLayout.LayoutParams(0, -2, 1f)
+                  )
+                  top.addView(txt("4.1  ✦", 13f, accent, true))
+                  root.addView(top)
+
+                  root.addView(
+                      txt(title, 28f, Color.WHITE, true).apply {
+                          setPadding(0, dp(14), 0, dp(14))
+                      }
+                  )
 
                   val scroll = ScrollView(this)
-                  content = LinearLayout(this).apply {
+                  body = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                   }
-                  scroll.addView(content)
-                  root.addView(scroll, LinearLayout.LayoutParams(0, 0, 1f))
-
-                  val nav = LinearLayout(this).apply {
-                      orientation = LinearLayout.HORIZONTAL
-                      gravity = Gravity.CENTER
-                      setPadding(0, dp(10), 0, dp(5))
-                  }
-
-                  listOf("Home", "Glass", "Quick Panel", "Device").forEach {
-                      val item = button(it) {
-                          when (it) {
-                              "Home" -> showHome()
-                              "Glass" -> showGlass()
-                              "Quick Panel" -> showQuickPanel()
-                              "Device" -> showDevice()
-                          }
-                      }
-                      nav.addView(item, LinearLayout.LayoutParams(
-                          0, -2, 1f
-                      ).apply {
-                          setMargins(dp(3), 0, dp(3), 0)
-                      })
-                  }
-
-                  root.addView(nav)
+                  scroll.addView(body)
+                  root.addView(
+                      scroll,
+                      LinearLayout.LayoutParams(-1, 0, 1f)
+                  )
                   setContentView(root)
               }
 
-              private fun showHome() {
-                  setup("One UI Experience")
-
-                  val hero = card()
-                  addText(hero, "YOUR DEVICE. YOUR STYLE.", 12f, accent, true)
-                  addText(hero, "A fresh look for your Galaxy A51.", 23f, Color.WHITE, true)
-                  addText(hero, "Explore a Liquid Glass-inspired interface with a clean layout and personal colour choices.")
-                  content.addView(hero)
-
-                  val profile = card()
-                  addText(profile, "DEVICE PROFILE", 12f, accent, true)
-                  addText(profile, "Samsung Galaxy A51")
-                  addText(profile, "Android 13  •  One UI 5.1")
-                  content.addView(profile)
-
-                  val features = card()
-                  addText(features, "EXPLORE YOUR EXPERIENCE", 17f, Color.WHITE, true)
-                  addText(features, "• Liquid Glass colour studio")
-                  addText(features, "• Quick Panel visual preview")
-                  addText(features, "• Device information")
-                  addText(features, "• Personalised app appearance")
-                  content.addView(features)
-
-                  val note = card()
-                  addText(note, "IMPORTANT", 12f, accent, true)
-                  addText(note, "This is an independent companion app. It does not replace Samsung One UI, upgrade Android, or control protected system settings.")
-                  content.addView(note)
+              private fun greeting(): String {
+                  val hour = java.util.Calendar.getInstance()
+                      .get(java.util.Calendar.HOUR_OF_DAY)
+                  return if (hour < 12) "morning"
+                  else if (hour < 17) "afternoon"
+                  else "evening"
               }
 
-              private fun showGlass() {
-                  setup("Liquid Glass")
+              private fun home() {
+                  drawer = false
+                  base("Good " + greeting() + ", Prosper")
 
-                  val c = card()
-                  addText(c, "PERSONAL COLOUR STUDIO", 12f, accent, true)
-                  addText(c, "Choose your accent colour.")
-                  listOf(
-                      "Ocean Blue" to Color.rgb(75, 155, 255),
-                      "Violet" to Color.rgb(168, 115, 255),
-                      "Mint" to Color.rgb(70, 215, 175),
-                      "Rose" to Color.rgb(255, 112, 160)
-                  ).forEach { pair ->
-                      val b = button("●  ${pair.first}") {
-                          accent = pair.second
-                          showGlass()
+                  body.addView(
+                      txt(
+                          SimpleDateFormat("h:mm", Locale.getDefault())
+                              .format(Date()),
+                          56f,
+                          Color.WHITE,
+                          true
+                      )
+                  )
+
+                  body.addView(
+                      txt(
+                          SimpleDateFormat(
+                              "EEEE, d MMMM",
+                              Locale.getDefault()
+                          ).format(Date()),
+                          15f,
+                          Color.LTGRAY
+                      ).apply {
+                          setPadding(0, 0, 0, dp(20))
                       }
-                      b.background = rounded(pair.second, 18)
-                      c.addView(b, LinearLayout.LayoutParams(
-                          -1, -2
-                      ).apply { bottomMargin = dp(9) })
-                  }
-                  content.addView(c)
+                  )
 
-                  val preview = card()
-                  addText(preview, "LIVE STYLE PREVIEW", 12f, accent, true)
-                  addText(preview, "Prosper ✦", 28f, Color.WHITE, true)
-                  addText(preview, "Your interface, your identity.")
-                  content.addView(preview)
-              }
-
-              private fun showQuickPanel() {
-                  setup("Quick Panel")
-
-                  val c = card()
-                  addText(c, "VISUAL CONCEPT", 12f, accent, true)
-                  addText(c, "Quick Settings Preview", 22f, Color.WHITE, true)
-
-                  listOf(
-                      "Wi-Fi", "Bluetooth", "Airplane mode",
-                      "Do Not Disturb", "Flashlight", "Power saving"
-                  ).forEach {
-                      c.addView(button("◉   $it") {
-                          Toast.makeText(
-                              this,
-                              "Preview only. This does not change system settings.",
-                              Toast.LENGTH_SHORT
-                          ).show()
-                      }, LinearLayout.LayoutParams(
-                          -1, -2
-                      ).apply { bottomMargin = dp(8) })
+                  val search = txt("⌕   Search your apps", 16f).apply {
+                      setPadding(dp(18), dp(16), dp(18), dp(16))
+                      background = shape(glass)
+                      setOnClickListener { showDrawer() }
                   }
 
-                  content.addView(c)
+                  body.addView(
+                      search,
+                      LinearLayout.LayoutParams(-1, -2).apply {
+                          bottomMargin = dp(22)
+                      }
+                  )
+
+                  body.addView(
+                      txt("YOUR APPS", 12f, accent, true).apply {
+                          setPadding(0, 0, 0, dp(12))
+                      }
+                  )
+
+                  body.addView(makeGrid(apps.take(12)))
+
+                  body.addView(
+                      txt("DOCK", 12f, accent, true).apply {
+                          setPadding(0, dp(14), 0, dp(8))
+                      }
+                  )
+
+                  val dock = LinearLayout(this).apply {
+                      gravity = Gravity.CENTER
+                      setPadding(dp(8), dp(10), dp(8), dp(10))
+                      background = shape(Color.argb(205, 42, 58, 88))
+                  }
+
+                  dockApps().forEach {
+                      dock.addView(
+                          cell(it, false),
+                          LinearLayout.LayoutParams(0, dp(66), 1f)
+                      )
+                  }
+
+                  body.addView(dock)
+
+                  body.addView(
+                      txt("Swipe up for all apps", 12f, Color.LTGRAY)
+                          .apply {
+                              gravity = Gravity.CENTER
+                              setPadding(0, dp(12), 0, dp(10))
+                          }
+                  )
+
+                  body.addView(
+                      txt("⚙   Set as default Home app", 14f, Color.WHITE, true)
+                          .apply {
+                              gravity = Gravity.CENTER
+                              setPadding(dp(14), dp(16), dp(14), dp(16))
+                              background = shape(glass)
+                              setOnClickListener {
+                                  try {
+                                      startActivity(
+                                          Intent(Settings.ACTION_HOME_SETTINGS)
+                                      )
+                                  } catch (e: Exception) {
+                                      Toast.makeText(
+                                          this@MainActivity,
+                                          "Settings → Apps → Default apps → Home app",
+                                          Toast.LENGTH_LONG
+                                      ).show()
+                                  }
+                              }
+                          }
+                  )
               }
 
-              private fun showDevice() {
-                  setup("Device Centre")
+              private fun dockApps(): List<ResolveInfo> {
+                  val result = mutableListOf<ResolveInfo>()
 
-                  val c = card()
-                  addText(c, "YOUR DEVICE", 12f, accent, true)
-                  addText(c, "Samsung Galaxy A51", 23f, Color.WHITE, true)
-                  addText(c, "Model: SM-A515F")
-                  addText(c, "Android: ${android.os.Build.VERSION.RELEASE}")
-                  addText(c, "App version: 1.0")
-                  content.addView(c)
+                  listOf("phone", "dialer", "message", "camera")
+                      .forEach { key ->
+                          apps.firstOrNull {
+                              (
+                                  it.loadLabel(packageManager).toString() +
+                                  it.activityInfo.packageName
+                              ).contains(key, true)
+                          }?.let {
+                              if (result.none { r ->
+                                  r.activityInfo.packageName ==
+                                      it.activityInfo.packageName
+                              }) result.add(it)
+                          }
+                      }
 
-                  val info = card()
-                  addText(info, "ABOUT PROSPER ONEUI LAB", 12f, accent, true)
-                  addText(info, "An independent Android experience project by Verified Prosper.")
-                  addText(info, "Designed to be lightweight and compatible with Android 10 and above.")
-                  content.addView(info)
+                  apps.forEach {
+                      if (result.size < 4 && result.none { r ->
+                          r.activityInfo.packageName ==
+                              it.activityInfo.packageName
+                      }) result.add(it)
+                  }
+
+                  return result.take(4)
+              }
+
+              private fun cell(
+                  info: ResolveInfo,
+                  labels: Boolean = true
+              ): LinearLayout {
+                  val box = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER
+                      setPadding(dp(2), dp(4), dp(2), dp(4))
+
+                      setOnClickListener {
+                          packageManager.getLaunchIntentForPackage(
+                              info.activityInfo.packageName
+                          )?.let {
+                              try {
+                                  startActivity(it)
+                              } catch (e: Exception) {
+                                  Toast.makeText(
+                                      this@MainActivity,
+                                      "Unable to open app",
+                                      Toast.LENGTH_SHORT
+                                  ).show()
+                              }
+                          }
+                      }
+                  }
+
+                  box.addView(
+                      ImageView(this).apply {
+                          setImageDrawable(info.loadIcon(packageManager))
+                          scaleType = ImageView.ScaleType.FIT_CENTER
+                      },
+                      LinearLayout.LayoutParams(dp(46), dp(46))
+                  )
+
+                  if (labels) {
+                      box.addView(
+                          txt(
+                              info.loadLabel(packageManager).toString(),
+                              11f
+                          ).apply {
+                              gravity = Gravity.CENTER
+                              maxLines = 1
+                              ellipsize =
+                                  android.text.TextUtils.TruncateAt.END
+                          },
+                          LinearLayout.LayoutParams(-1, -2).apply {
+                              topMargin = dp(5)
+                          }
+                      )
+                  }
+
+                  return box
+              }
+
+              private fun makeGrid(list: List<ResolveInfo>): GridLayout {
+                  val g = GridLayout(this).apply {
+                      columnCount = 4
+                  }
+
+                  list.forEachIndexed { n, app ->
+                      g.addView(
+                          cell(app),
+                          GridLayout.LayoutParams(
+                              GridLayout.spec(n / 4, 1f),
+                              GridLayout.spec(n % 4, 1f)
+                          ).apply {
+                              width = 0
+                              height = dp(100)
+                              setMargins(dp(2), dp(3), dp(2), dp(3))
+                          }
+                      )
+                  }
+
+                  return g
+              }
+
+              private fun showDrawer() {
+                  drawer = true
+                  base("All apps")
+
+                  val input = EditText(this).apply {
+                      hint = "Search installed apps"
+                      setHintTextColor(Color.LTGRAY)
+                      setTextColor(Color.WHITE)
+                      textSize = 15f
+                      singleLine = true
+                      setPadding(dp(16), dp(14), dp(16), dp(14))
+                      background = shape(glass)
+                  }
+
+                  body.addView(
+                      input,
+                      LinearLayout.LayoutParams(-1, -2).apply {
+                          bottomMargin = dp(14)
+                      }
+                  )
+
+                  grid = GridLayout(this).apply {
+                      columnCount = 4
+                  }
+                  body.addView(grid)
+                  render("")
+
+                  input.addTextChangedListener(object : TextWatcher {
+                      override fun beforeTextChanged(
+                          s: CharSequence?,
+                          start: Int,
+                          count: Int,
+                          after: Int
+                      ) {}
+
+                      override fun onTextChanged(
+                          s: CharSequence?,
+                          start: Int,
+                          before: Int,
+                          count: Int
+                      ) {
+                          render(s.toString())
+                      }
+
+                      override fun afterTextChanged(s: Editable?) {}
+                  })
+              }
+
+              private fun render(query: String) {
+                  val g = grid ?: return
+                  g.removeAllViews()
+
+                  val found = apps.filter {
+                      it.loadLabel(packageManager).toString()
+                          .contains(query, true)
+                  }
+
+                  found.forEachIndexed { n, app ->
+                      g.addView(
+                          cell(app),
+                          GridLayout.LayoutParams(
+                              GridLayout.spec(n / 4, 1f),
+                              GridLayout.spec(n % 4, 1f)
+                          ).apply {
+                              width = 0
+                              height = dp(100)
+                              setMargins(dp(2), dp(3), dp(2), dp(3))
+                          }
+                      )
+                  }
+
+                  if (found.isEmpty()) {
+                      g.addView(txt("No matching apps", 14f, Color.LTGRAY))
+                  }
+              }
+
+              override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+                  if (e.action == MotionEvent.ACTION_DOWN) downY = e.y
+
+                  if (e.action == MotionEvent.ACTION_UP) {
+                      val delta = e.y - downY
+
+                      if (abs(delta) > dp(100)) {
+                          if (delta < 0 && !drawer) {
+                              showDrawer()
+                              return true
+                          }
+
+                          if (delta > 0 && drawer) {
+                              home()
+                              return true
+                          }
+                      }
+                  }
+
+                  return super.dispatchTouchEvent(e)
               }
           }
           EOF
 
-      - name: Build debug APK
+      - name: Build APK
         run: gradle --no-daemon assembleDebug
 
-      - name: Upload APK
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Prosper-OneUI-Experience-Lab
+          name: Prosper-Launcher-4.1
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
